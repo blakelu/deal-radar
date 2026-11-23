@@ -13,7 +13,7 @@ export const deals = sqliteTable("deals", {
   summary: text("summary").notNull().default(""),
   source: text("source").notNull(),
   category: text("category", {
-    enum: ["免费白嫖", "限免", "低价优惠", "会员订阅", "游戏", "AI 相关", "VPS/云服务", "代理/机场", "软件工具", "交易/求购", "讨论/资讯", "其他"],
+    enum: ["免费白嫖", "限免", "低价优惠", "会员订阅", "游戏", "AI 相关", "X 博主", "VPS/云服务", "代理/机场", "软件工具", "交易/求购", "讨论/资讯", "其他"],
   }).notNull(),
   publishedAt: integer("published_at"),
   expiresAt: integer("expires_at"),

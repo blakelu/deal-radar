@@ -22,7 +22,7 @@ import {
   testAiConnection,
 } from "./ai";
 
-type Category = "免费白嫖" | "限免" | "低价优惠" | "会员订阅" | "游戏" | "AI 相关" | "VPS/云服务" | "代理/机场" | "软件工具" | "交易/求购" | "讨论/资讯" | "其他";
+type Category = "免费白嫖" | "限免" | "低价优惠" | "会员订阅" | "游戏" | "AI 相关" | "X 博主" | "VPS/云服务" | "代理/机场" | "软件工具" | "交易/求购" | "讨论/资讯" | "其他";
 
 interface RawDeal {
   title: string;
@@ -36,9 +36,60 @@ interface RawDeal {
 interface SourceDef {
   key: string;
   name: string;
-  kind: "rss" | "jina";
+  kind: "rss" | "jina" | "x";
   url: string;
   headers?: Record<string, string>;
+}
+
+export interface XAccount {
+  handle: string;
+  label: string;
+}
+
+export const DEFAULT_X_BLOGGERS: XAccount[] = [
+  { handle: "thsottiaux", label: "Tibo · Codex 负责人" },
+  { handle: "thdxr", label: "Dax · OpenCode 创始人" },
+  { handle: "opencode", label: "OpenCode 官方" },
+  { handle: "jayair", label: "Jay V · OpenCode CEO" },
+  { handle: "OpenRouter", label: "OpenRouter 官方" },
+  { handle: "OfficialLoganK", label: "Logan · Google AI Studio" },
+];
+
+export const DEFAULT_X_ACCOUNTS = DEFAULT_X_BLOGGERS.map((a) => `${a.handle}:${a.label}`).join(", ");
+const DEFAULT_X_LABEL_MAP = new Map(DEFAULT_X_BLOGGERS.map((a) => [a.handle.toLowerCase(), a.label]));
+
+export function parseXAccounts(raw?: string): { accounts: XAccount[]; invalid: string[] } {
+  const text = (raw ?? "").trim();
+  if (!text) return { accounts: [...DEFAULT_X_BLOGGERS], invalid: [] };
+  const parts = text
+    .split(/[\n,，;；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { accounts: [...DEFAULT_X_BLOGGERS], invalid: [] };
+  const seen = new Set<string>();
+  const accounts: XAccount[] = [];
+  const invalid: string[] = [];
+  for (const part of parts) {
+    // 支持 @handle、handle:备注、https://x.com/handle:备注、https://twitter.com/handle
+    const cleaned = part.replace(/^https?:\/\/(?:www\.)?(?:x|twitter)\.com\//i, "").replace(/^@/, "");
+    const sepIdx = cleaned.search(/[:：]/);
+    const rawHandle = (sepIdx >= 0 ? cleaned.slice(0, sepIdx) : cleaned).replace(/\/.*$/, "").trim();
+    const rawLabel = sepIdx >= 0 ? cleaned.slice(sepIdx + 1).trim() : "";
+    if (!/^[A-Za-z0-9_]{1,15}$/.test(rawHandle)) {
+      invalid.push(part);
+      continue;
+    }
+    const lower = rawHandle.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    const label = rawLabel || DEFAULT_X_LABEL_MAP.get(lower) || `@${rawHandle}`;
+    accounts.push({ handle: rawHandle, label });
+  }
+  return { accounts, invalid };
+}
+
+export function formatXAccounts(accounts: XAccount[]): string {
+  return accounts.map((a) => `${a.handle}:${a.label}`).join(", ");
 }
 
 const SOURCES: SourceDef[] = [
@@ -54,6 +105,12 @@ const SOURCES: SourceDef[] = [
     url: "https://r.jina.ai/https://linux.do/c/welfare/36.rss",
     // 让 Jina 返回原始 RSS XML 而不是 Markdown，保留正文摘要
     headers: { "X-Return-Format": "html", "X-No-Cache": "true" },
+  },
+  {
+    key: "x",
+    name: "X 博主监听",
+    kind: "x",
+    url: "https://x.com",
   },
 ];
 
@@ -89,6 +146,9 @@ const PUSH_STRONG_SIGNALS = [
   "大促",
   "直降",
   "史低",
+  "额度重置",
+  "限免福利",
+  "优惠福利",
 ] as const;
 
 const PUSH_WEAK_SIGNALS = [
@@ -103,6 +163,11 @@ const PUSH_WEAK_SIGNALS = [
   "充值",
   "开通",
 ] as const;
+
+// 英文强/弱福利信号（X 博主推文常见：额度重置、限时免费、价格暴降、赠送额度）
+const PUSH_EN_STRONG_RE =
+  /\b(free|for free|free tier|exclusively free|rate\s*limits?|usage\s*limits?|limits?\s*(?:have\s+been\s+|are\s+|is\s+|were\s+|just\s+)?reset|reset\s+(?:the\s+|all\s+|your\s+|codex\s+|chatgpt\s+|usage\s+|rate\s+)*(?:limits?|quotas?|usage|credits?|codex)|quotas?\s+reset|\d+%\s*(?:off|lower|cheaper)|giveaway|airdrop|promo\s*code|coupon|unlimited)\b|:free\b/i;
+const PUSH_EN_WEAK_RE = /\b(discount|trial|bonus|credits?|quota|pricing|cheaper|deal|offer)\b/i;
 
 // 硬排除：明确的交易/讨论/水帖标记，命中直接不推。
 // 「收」只认【收 /【出 这类明确标记，避免误伤「收藏」「回收」等正常词。
@@ -154,6 +219,8 @@ function isHardExcluded(title: string): boolean {
   for (const kw of PUSH_HARD_EXCLUDES) {
     if (title.includes(kw)) return true;
   }
+  // X 博主明确标记为额度重置/限免福利/优惠福利时不因英文句尾问号排除
+  if (/｜(额度重置|限免福利|优惠福利)】/.test(title)) return false;
   // 疑问句结尾：……吗？/吗?/？/? 一律视为讨论帖
   const t = title.trim();
   if (/[吗?？]$/.test(t) || t.includes("吗？") || t.includes("吗?")) return true;
@@ -166,8 +233,8 @@ function scorePushValue(c: PushCandidate): number | null {
   if (isHardExcluded(c.title)) return null;
   const text = `${c.title} ${c.summary}`;
   let score = 0;
-  if (PUSH_STRONG_SIGNALS.some((kw) => text.includes(kw))) score += 2;
-  if (PUSH_WEAK_SIGNALS.some((kw) => text.includes(kw))) score += 1;
+  if (PUSH_STRONG_SIGNALS.some((kw) => text.includes(kw)) || PUSH_EN_STRONG_RE.test(text)) score += 2;
+  if (PUSH_WEAK_SIGNALS.some((kw) => text.includes(kw)) || PUSH_EN_WEAK_RE.test(text)) score += 1;
   if (PUSH_SOFT_PENALTIES.some((kw) => c.title.includes(kw))) score -= 2;
   return score;
 }
@@ -509,6 +576,13 @@ async function getJinaKey(ctx: Ctx): Promise<string> {
   return rows[0]?.value?.trim() ?? "";
 }
 
+async function getXAccounts(ctx: Ctx): Promise<XAccount[]> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.appSettings).where(eq(schema.appSettings.key, "x_accounts"));
+  const { accounts } = parseXAccounts(rows[0]?.value);
+  return accounts.length > 0 ? accounts : [...DEFAULT_X_BLOGGERS];
+}
+
 async function fetchText(url: string, extraHeaders?: Record<string, string>): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 20000);
@@ -562,8 +636,8 @@ function tagText(block: string, tag: string): string | null {
   return decodeEntities(m[1]).trim();
 }
 
-// 从标题/简介里提取明确写出的到期日；没有就不编，返回 null。
-function extractExpiry(text: string, now: number): number | null {
+// 从标题/简介里提取明确写出的到期日（支持中英文相对天数/周数，如 "for the next 10 days"、"3 more weeks"、"限时 3 天"）；没有就不编，返回 null。
+export function extractExpiry(text: string, now: number): number | null {
   const candidates: number[] = [];
   const push = (y: number, mo: number, d: number) => {
     const t = new Date(y, mo - 1, d, 23, 59, 59).getTime();
@@ -595,6 +669,18 @@ function extractExpiry(text: string, now: number): number | null {
       t = new Date(y, Number(m[1]) - 1, Number(m[2]), 23, 59, 59).getTime();
     }
     if (t > now - 2 * 24 * 3600 * 1000 && t < now + 370 * 24 * 3600 * 1000) candidates.push(t);
+  }
+  for (const m of text.matchAll(/(?:for the next|next|another|in the next)\s+(\d{1,2})\s+days?\b|(\d{1,2})\s+more\s+days?\b|限时\s*(\d{1,2})\s*天/gi)) {
+    const days = Number(m[1] ?? m[2] ?? m[3]);
+    if (days > 0 && days <= 365) candidates.push(now + days * 24 * 3600 * 1000);
+  }
+  for (const m of text.matchAll(/(?:for the next|next|another)\s+(\d{1,2})\s+weeks?\b|(\d{1,2})\s+more\s+weeks?\b|限时\s*(\d{1,2})\s*周/gi)) {
+    const weeks = Number(m[1] ?? m[2] ?? m[3]);
+    if (weeks > 0 && weeks <= 52) candidates.push(now + weeks * 7 * 24 * 3600 * 1000);
+  }
+  for (const m of text.matchAll(/(?:for the next|next|another)\s+(\d{1,2})\s+hours?\b|(\d{1,2})\s+more\s+hours?\b|限时\s*(\d{1,2})\s*小时/gi)) {
+    const hours = Number(m[1] ?? m[2] ?? m[3]);
+    if (hours > 0 && hours <= 720) candidates.push(now + hours * 3600 * 1000);
   }
   if (candidates.length === 0) return null;
   return Math.min(...candidates);
@@ -665,9 +751,10 @@ function sourceKeyFromSourceName(name: string): string {
   return SOURCES.find((s) => s.name === name)?.key ?? "";
 }
 
-// 优先级：游戏 → AI 相关 → 会员订阅 → 限免 → 低价优惠 → 免费白嫖 → 其他。
+// 优先级：X 博主 → 游戏 → AI 相关 → 会员订阅 → 限免 → 低价优惠 → 免费白嫖 → 其他。
 // AI 排在会员订阅之前，AI 会员/订阅类帖子归 AI 相关。
-function classify(_sourceKey: string, title: string, summary: string): Category {
+export function classify(sourceKey: string, title: string, summary: string): Category {
+  if (sourceKey === "x") return "X 博主";
   const t = `${title} ${summary}`;
   const tt = title.trim();
   if (/^[【\[]?\s*(出|收|求|转)[】\]\s]|^\d+\s*(出|收)|^(大降价|低价|亏本|白菜价)?出(?!门|现|发|行|来|了|品|圈|游|国|租)\S|^收\s*\d|出售|收购|求购|转让|拼车|【收|【出/.test(tt)) return "交易/求购";
@@ -686,8 +773,8 @@ function classify(_sourceKey: string, title: string, summary: string): Category 
 
 /** 展示/筛选/推送用的最终类别：优先 AI 分类（非「其他」占位），否则用规则分类 */
 function effectiveCategory(d: { category: string; aiCategory: string | null }): string {
-  // 交易帖（出/收/求开头）、问句结尾的讨论帖：标题特征明确，规则优先于 AI
-  if (d.category === "交易/求购" || d.category === "讨论/资讯") return d.category;
+  // 交易帖（出/收/求开头）、问句结尾的讨论帖、X 博主监听：类别特征明确，规则优先于 AI
+  if (d.category === "交易/求购" || d.category === "讨论/资讯" || d.category === "X 博主") return d.category;
   return d.aiCategory && d.aiCategory !== "其他" ? d.aiCategory : d.category;
 }
 
@@ -727,7 +814,7 @@ function parseFeed(xml: string, source: SourceDef, now: number): RawDeal[] {
       link,
       summary,
       publishedAt,
-      expiresAt: extractExpiry(`${title} ${summary}`, now),
+      expiresAt: extractExpiry(`${title} ${summary}`, publishedAt ?? now),
       category: classify(source.key, title, summary),
     });
     if (out.length >= PER_SOURCE_CAP) break;
@@ -767,12 +854,307 @@ function parseJinaMarkdown(md: string, source: SourceDef, now: number): RawDeal[
       link,
       summary: "",
       publishedAt,
-      expiresAt: extractExpiry(title, now),
+      expiresAt: extractExpiry(title, publishedAt ?? now),
       category: classify(source.key, title, ""),
     });
     if (out.length >= PER_SOURCE_CAP) break;
   }
   return out;
+}
+
+// ---------- X（Twitter）AI 博主 / 羊毛博主主页监听 ----------
+//
+// 抓取链路：
+// 1) 优先走 Jina Reader 渲染 X 博主主页（r.jina.ai/https://x.com/<handle>，带 X-Return-Format: html 与 X-Wait-For-Selector: article），
+//    从每个 <article> 提取推文 status ID 与正文（含引用推文），用 Twitter Snowflake ID 精确换算毫秒级发布时间。
+// 2) 若 Jina 返回 Markdown 或被限流/无条目，支持解析 Jina Markdown 或自动退回 Twitter Syndication 接口
+//    （syndication.twitter.com/srv/timeline-profile/screen-name/<handle>）的 __NEXT_DATA__ 时间线。
+// 3) 智能信号分类：对推文识别「额度重置」（如 Tibo 发 Codex reset）、「限免福利」（如 OpenCode 限时免费模型）、
+//    「优惠福利」（如 60% off / giveaway / credits）与「AI 动态」，自动过滤无关日常水帖。
+
+const TWITTER_EPOCH_MS = 1288834974657n;
+
+export function snowflakeToMs(id: string): number | null {
+  try {
+    if (!/^\d{15,22}$/.test(id)) return null;
+    const n = BigInt(id);
+    if (n <= 0n) return null;
+    const ms = Number((n >> 22n) + TWITTER_EPOCH_MS);
+    return Number.isFinite(ms) && ms > Number(TWITTER_EPOCH_MS) ? ms : null;
+  } catch {
+    return null;
+  }
+}
+
+export function classifyXSignal(text: string): { tag: "额度重置" | "限免福利" | "优惠福利" | "AI 动态"; welfare: boolean } | null {
+  if (
+    /\b(rate\s*limits?|usage\s*limits?|limits?\s*(?:have\s+been\s+|are\s+|is\s+|were\s+|just\s+)?reset|reset\s+(?:the\s+|all\s+|your\s+|codex\s+|chatgpt\s+|usage\s+|rate\s+)*(?:limits?|quotas?|usage|credits?|codex)|quotas?\s+reset|codex[\s\S]{0,40}\breset|reset[\s\S]{0,40}\bcodex)\b|额度重置|重置额度|额度已重置|限额重置|刷新额度/i.test(
+      text,
+    )
+  ) {
+    return { tag: "额度重置", welfare: true };
+  }
+  if (
+    /\b(free|for free|free tier|exclusively free|zero cost|no cost|unlimited)\b|:free\b|免费|限免|白嫖|0\s*元/i.test(
+      text,
+    )
+  ) {
+    return { tag: "限免福利", welfare: true };
+  }
+  if (
+    /\b(\d+%\s*(?:off|lower|cheaper)|discount|pricing bubble|promo\s*code|coupon|credits?|bonus|giveaway|airdrop|win\s+\d+)\b|折扣|优惠|降价|立减|半价|赠送|抽奖|福利|羊毛/i.test(
+      text,
+    )
+  ) {
+    return { tag: "优惠福利", welfare: true };
+  }
+  if (
+    /\b(codex|opencode|chatgpt|gpt-\d|gemini|claude|deepseek|glm|qwen|decider|flash|neon|genie|openrouter|ai studio|plus|pro|cli|desktop app|launch|introducing|release|update|upgrade|new:)\b|新模型|上线|发布|更新/i.test(
+      text,
+    )
+  ) {
+    return { tag: "AI 动态", welfare: false };
+  }
+  return null;
+}
+
+interface RawXTweet {
+  id: string;
+  author: string;
+  mainText: string;
+  quotedText: string;
+  publishedAt: number | null;
+}
+
+export function parseXProfile(body: string, account: XAccount, source: SourceDef, now: number): RawDeal[] {
+  const tweets: RawXTweet[] = [];
+  const seenIds = new Set<string>();
+
+  // 1) X 现代页面 HTML（<article> 结构）
+  const articles = body.match(/<article[\s\S]*?<\/article>/g) ?? [];
+  for (const a of articles) {
+    const linkMatch =
+      a.match(
+        new RegExp(
+          `(?:href|data-href)="(?:https:\\/\\/(?:x|twitter)\\.com)?\\/(${escapeRegExp(account.handle)})\\/status\\/(\\d+)"`,
+          "i",
+        ),
+      ) ?? a.match(/(?:href|data-href)="(?:https:\/\/(?:x|twitter)\.com)?\/([A-Za-z0-9_]+)\/status\/(\d+)"/);
+    if (!linkMatch || !linkMatch[1] || !linkMatch[2]) continue;
+    const author = linkMatch[1];
+    const id = linkMatch[2];
+    if (seenIds.has(id)) continue;
+    const textBlocks = [
+      ...a.matchAll(/<div[^>]*whitespace-pre-wrap[^>]*>([\s\S]*?)<\/div>/g),
+      ...a.matchAll(/data-testid="tweetText"[^>]*>([\s\S]*?)<\/div>/g),
+    ]
+      .map((m) => stripHtml(m[1] ?? ""))
+      .filter(Boolean);
+    const uniqueBlocks = [...new Set(textBlocks)];
+    if (uniqueBlocks.length === 0) continue;
+    seenIds.add(id);
+    const timeAttr = a.match(/<time[^>]*datetime="([^"]+)"/)?.[1];
+    const parsedTime = timeAttr ? Date.parse(timeAttr) : NaN;
+    const publishedAt = Number.isFinite(parsedTime) ? parsedTime : snowflakeToMs(id);
+    tweets.push({
+      id,
+      author,
+      mainText: uniqueBlocks[0]!,
+      quotedText: uniqueBlocks.slice(1).join(" "),
+      publishedAt,
+    });
+  }
+
+  // 2) Twitter Syndication (__NEXT_DATA__ JSON)
+  if (tweets.length === 0) {
+    const nextDataMatch = body.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/);
+    const jsonRaw = nextDataMatch?.[1] ?? (body.trim().startsWith("{") ? body.trim() : "");
+    if (jsonRaw) {
+      try {
+        const parsed = JSON.parse(jsonRaw) as {
+          props?: {
+            pageProps?: {
+              timeline?: {
+                entries?: {
+                  content?: {
+                    tweet?: {
+                      id_str?: string;
+                      created_at?: string;
+                      full_text?: string;
+                      text?: string;
+                      user?: { screen_name?: string };
+                      quoted_status?: { full_text?: string; text?: string };
+                    };
+                  };
+                }[];
+              };
+            };
+          };
+        };
+        const entries = parsed.props?.pageProps?.timeline?.entries ?? [];
+        const rawTweets = entries
+          .map((e) => e.content?.tweet)
+          .filter((t): t is NonNullable<typeof t> => !!t && !!(t.id_str || t.full_text || t.text));
+        rawTweets.sort((a, b) => {
+          const ta = (a.created_at ? Date.parse(a.created_at) : NaN) || snowflakeToMs(a.id_str ?? "") || 0;
+          const tb = (b.created_at ? Date.parse(b.created_at) : NaN) || snowflakeToMs(b.id_str ?? "") || 0;
+          return tb - ta;
+        });
+        for (const t of rawTweets.slice(0, 12)) {
+          const id = t.id_str ?? "";
+          if (!id || seenIds.has(id)) continue;
+          const mainText = stripHtml(t.full_text ?? t.text ?? "");
+          if (!mainText) continue;
+          seenIds.add(id);
+          const quotedText = stripHtml(t.quoted_status?.full_text ?? t.quoted_status?.text ?? "");
+          const createdMs = t.created_at ? Date.parse(t.created_at) : NaN;
+          const publishedAt = Number.isFinite(createdMs) ? createdMs : snowflakeToMs(id);
+          tweets.push({
+            id,
+            author: t.user?.screen_name || account.handle,
+            mainText,
+            quotedText,
+            publishedAt,
+          });
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+  }
+
+  // 3) Jina Markdown 兜底（* [Nov 21](https://x.com/<handle>/status/<id>) ...）
+  if (tweets.length === 0) {
+    for (const m of body.matchAll(
+      /^\*\s+[\s\S]*?https:\/\/(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)[^\n]*?([A-Za-z0-9\u4e00-\u9fa5][\s\S]*?)(?=\n\*\s+|\n##\s+|$)/gm,
+    )) {
+      const author = m[1]!;
+      const id = m[2]!;
+      if (seenIds.has(id)) continue;
+      const cleaned = stripHtml(
+        (m[3] ?? "")
+          .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+          .replace(/\[[^\]]*\]\([^)]*\)/g, " "),
+      );
+      if (!cleaned) continue;
+      seenIds.add(id);
+      tweets.push({
+        id,
+        author,
+        mainText: cleaned,
+        quotedText: "",
+        publishedAt: snowflakeToMs(id),
+      });
+    }
+  }
+
+  const matchedDeals: RawDeal[] = [];
+  const fallbackDeals: RawDeal[] = [];
+
+  for (const t of tweets) {
+    const combined = t.quotedText ? `${t.mainText} ${t.quotedText}` : t.mainText;
+    const sig = classifyXSignal(combined);
+    const link = `https://x.com/${t.author}/status/${t.id}`;
+    // 如果主推文没命中福利词但引用推文命中了（例如 CEO 转发官方 60% off 并评论），标题拼上引用内容让你一眼看清福利
+    const mainHasWelfare = classifyXSignal(t.mainText)?.welfare ?? false;
+    const headlineBody =
+      !mainHasWelfare && sig?.welfare && t.quotedText ? `${t.mainText} · ${t.quotedText}` : t.mainText;
+    const tag = sig?.tag ?? "博主动态";
+    const title = truncate(`【${account.label}｜${tag}】${headlineBody}`, 120);
+    const summary = truncate(
+      t.quotedText
+        ? `@${account.handle}：${t.mainText} · 引用：${t.quotedText}`
+        : `@${account.handle}：${t.mainText}`,
+      140,
+    );
+    const refTime = t.publishedAt ?? now;
+    const deal: RawDeal = {
+      title,
+      link,
+      summary,
+      publishedAt: t.publishedAt,
+      expiresAt: extractExpiry(combined, refTime),
+      category: classify(source.key, title, summary),
+    };
+    if (sig) matchedDeals.push(deal);
+    else fallbackDeals.push(deal);
+  }
+
+  return (matchedDeals.length > 0 ? matchedDeals : fallbackDeals.slice(0, 2)).slice(0, 8);
+}
+
+async function fetchSingleXAccount(
+  account: XAccount,
+  source: SourceDef,
+  jinaKey: string,
+  now: number,
+): Promise<RawDeal[]> {
+  const jinaHeaders: Record<string, string> = {
+    "X-Return-Format": "html",
+    "X-Wait-For-Selector": "article",
+    ...(jinaKey ? { Authorization: `Bearer ${jinaKey}` } : {}),
+  };
+  let jinaErr: unknown = null;
+  try {
+    const html = await fetchWithRetry(`https://r.jina.ai/https://x.com/${account.handle}`, jinaHeaders);
+    const items = parseXProfile(html, account, source, now);
+    if (items.length > 0) return items;
+  } catch (e) {
+    jinaErr = e;
+  }
+  // Jina 限流或未渲染出 <article> 时，自动回退 Twitter Syndication 接口
+  try {
+    const synHtml = await fetchWithRetry(
+      `https://syndication.twitter.com/srv/timeline-profile/screen-name/${account.handle}`,
+    );
+    const items = parseXProfile(synHtml, account, source, now);
+    if (items.length > 0) return items;
+  } catch (e) {
+    if (!jinaErr) jinaErr = e;
+  }
+  if (jinaErr) throw jinaErr instanceof Error ? jinaErr : new Error(String(jinaErr));
+  return [];
+}
+
+async function fetchXBloggers(
+  source: SourceDef,
+  accounts: XAccount[],
+  jinaKey: string,
+  now: number,
+): Promise<{ items: RawDeal[]; error: string | null }> {
+  const settled = await Promise.all(
+    accounts.map(async (acc) => {
+      try {
+        const items = await fetchSingleXAccount(acc, source, jinaKey, now);
+        return { acc, items, err: null as string | null };
+      } catch (e) {
+        return {
+          acc,
+          items: [] as RawDeal[],
+          err: e instanceof Error ? e.message : String(e),
+        };
+      }
+    }),
+  );
+  const seen = new Set<string>();
+  const allItems: RawDeal[] = [];
+  const errs: string[] = [];
+  for (const r of settled) {
+    if (r.err) errs.push(`@${r.acc.handle}: ${r.err}`);
+    for (const it of r.items) {
+      if (seen.has(it.link)) continue;
+      seen.add(it.link);
+      allItems.push(it);
+    }
+  }
+  allItems.sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
+  if (allItems.length === 0) {
+    return {
+      items: [],
+      error: errs.length > 0 ? `未能抓取（${errs[0]}）` : "未能抓取：监听的 X 博主暂无新推文",
+    };
+  }
+  return { items: allItems.slice(0, PER_SOURCE_CAP), error: null };
 }
 
 // ---------- 仪表盘数据形状 ----------
@@ -802,6 +1184,7 @@ const statsShape = z.object({
   newCount: z.number(),
   errors: z.array(z.object({ source: z.string(), error: z.string() })),
   sources: z.array(z.object({ key: z.string(), name: z.string(), count: z.number(), ok: z.boolean(), push: z.boolean() })),
+  xAccounts: z.array(z.object({ handle: z.string(), label: z.string() })),
   aiEnabled: z.boolean(),
   aiPending: z.number(),
 });
@@ -824,6 +1207,8 @@ const settingsResponse = z.object({
   quietHours: z.string(),
   decisionEndpoint: z.string(),
   decisionModel: z.string(),
+  xAccounts: z.string(),
+  xAccountsFromEnv: z.boolean(),
   error: z.string().nullable().optional(),
 });
 
@@ -844,6 +1229,8 @@ async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>>
     quietHours: map.get("push_quiet_hours") || "23-8",
     decisionEndpoint: map.get("decision_endpoint") || DEFAULT_DECISION_ENDPOINT,
     decisionModel: map.get("decision_model") || DEFAULT_DECISION_MODEL,
+    xAccounts: map.get("x_accounts") || DEFAULT_X_ACCOUNTS,
+    xAccountsFromEnv: envManaged.has("x_accounts"),
   };
 }
 
@@ -851,7 +1238,7 @@ const testPushResponse = z.object({ ok: z.boolean(), message: z.string() });
 
 async function buildDashboard(ctx: Ctx): Promise<Dashboard> {
   const db = ctx.db<typeof schema>();
-  const [rawDealRows, statusRows, runRows, countRows] = await Promise.all([
+  const [rawDealRows, statusRows, runRows, countRows, xAccounts] = await Promise.all([
     db.select().from(schema.deals).orderBy(desc(schema.deals.firstSeenAt)).limit(400),
     db.select().from(schema.sourceStatus),
     db.select().from(schema.fetchRuns).orderBy(desc(schema.fetchRuns.id)).limit(1),
@@ -859,9 +1246,10 @@ async function buildDashboard(ctx: Ctx): Promise<Dashboard> {
       .select({ source: schema.deals.source, n: sql<number>`count(*)` })
       .from(schema.deals)
       .groupBy(schema.deals.source),
+    getXAccounts(ctx),
   ]);
   // 存量重分类：分类是系统按标题/简介派生的字段，不是用户状态。
-  // 规则变更（如新增 AI 相关）后，对在架条目按现行规则重跑一遍并落库，
+  // 规则变更（如新增 AI 相关、X 博主）后，对在架条目按现行规则重跑一遍并落库，
   // 只改 category，永不触碰 claimed/favorite；无变化时不写库。
   const dealRows: typeof rawDealRows = [];
   for (const d of rawDealRows) {
@@ -902,6 +1290,7 @@ async function buildDashboard(ctx: Ctx): Promise<Dashboard> {
         count: countByName.get(s.name) ?? 0,
         ok: statusByName.get(s.name)?.ok === 1,
       })),
+      xAccounts,
       aiEnabled: await aiEnabled(ctx),
       aiPending: dealRows.filter((d) => d.aiScore == null || d.aiCategory == null).length,
     },
@@ -961,10 +1350,14 @@ export const Actions = {
       const runRow = runInsert[0];
       if (!runRow) throw new Error("refreshDeals: run insert failed");
 
-      const jinaKey = await getJinaKey(ctx);
+      const [jinaKey, xAccounts] = await Promise.all([getJinaKey(ctx), getXAccounts(ctx)]);
       const results = await Promise.all(
         SOURCES.map(async (s) => {
           try {
+            if (s.kind === "x") {
+              const { items, error } = await fetchXBloggers(s, xAccounts, jinaKey, startedAt);
+              return { source: s, items, error };
+            }
             const headers =
               s.kind === "jina" && jinaKey ? { ...s.headers, Authorization: `Bearer ${jinaKey}` } : s.headers;
             const text = await fetchWithRetry(s.url, headers);
@@ -1231,6 +1624,7 @@ export const Actions = {
       decisionModel: z.string().max(200).optional(),
       jinaKey: z.string().max(300).optional(),
       quietHours: z.string().max(20).optional(),
+      xAccounts: z.string().max(2000).optional(),
     }),
     response: settingsResponse,
     async handler(ctx, args): Promise<z.infer<typeof settingsResponse>> {
@@ -1282,6 +1676,22 @@ export const Actions = {
         const v = args.quietHours.trim() || "23-8";
         if (v !== "off" && !/^\d{1,2}-\d{1,2}$/.test(v)) error = "静默时段格式：如 23-8，或 off 关闭";
         else writes.push(["push_quiet_hours", v]);
+      }
+      if (args.xAccounts !== undefined) {
+        const v = args.xAccounts.trim();
+        if (!v) {
+          writes.push(["x_accounts", ""]);
+        } else {
+          const { accounts, invalid } = parseXAccounts(v);
+          if (invalid.length > 0) {
+            error = `X 博主账号格式不对（${invalid[0]}）：请填 @用户名 或 用户名:备注（1~15 位字母数字下划线）`;
+          } else if (accounts.length === 0) {
+            error = "请至少填写一个有效的 X 博主账号";
+          } else {
+            const normalized = formatXAccounts(accounts);
+            writes.push(["x_accounts", normalized === DEFAULT_X_ACCOUNTS ? "" : normalized]);
+          }
+        }
       }
       if (error) return { ...(await readSettings(ctx)), error };
       try {

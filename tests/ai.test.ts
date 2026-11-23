@@ -2,7 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { makeCtx } from "../standalone/space-sdk/server";
-import { Actions } from "../server/src/actions";
+import {
+  Actions,
+  DEFAULT_X_ACCOUNTS,
+  classify,
+  classifyXSignal,
+  extractExpiry,
+  parseXAccounts,
+  parseXProfile,
+  snowflakeToMs,
+} from "../server/src/actions";
 import { getAiConfig, scorePendingDeals, testAiConnection } from "../server/src/ai";
 
 const originalFetch = globalThis.fetch;
@@ -105,5 +114,83 @@ describe("generic System One decisions", () => {
       expect(calls.map((u) => new URL(u).pathname)).toEqual(["/api/alpha/decisions", "/api/v1/chat/completions"]);
       expect(db.query("SELECT ai_score FROM deals").get()).toEqual({ ai_score: 0.35 });
     }
+  });
+});
+
+describe("X blogger profile monitoring", () => {
+  test("parses X accounts from handles, notes, and full profile URLs", () => {
+    const parsed = parseXAccounts("https://x.com/thsottiaux:Tibo Codex, @thdxr, https://twitter.com/opencode");
+    expect(parsed.invalid).toEqual([]);
+    expect(parsed.accounts).toEqual([
+      { handle: "thsottiaux", label: "Tibo Codex" },
+      { handle: "thdxr", label: "Dax · OpenCode 创始人" },
+      { handle: "opencode", label: "OpenCode 官方" },
+    ]);
+  });
+
+  test("saves and resets monitored X blogger list in settings", async () => {
+    const { ctx } = fixture();
+    const saved = await Actions.saveSettings.handler(ctx, {
+      xAccounts: "@thsottiaux:Tibo (Codex 负责人), https://x.com/opencode:OpenCode 官方",
+    });
+    expect(saved.error).toBeNull();
+    expect(saved.xAccounts).toBe("thsottiaux:Tibo (Codex 负责人), opencode:OpenCode 官方");
+
+    const invalid = await Actions.saveSettings.handler(ctx, {
+      xAccounts: "invalid-handle-with-dashes!",
+    });
+    expect(invalid.error).toContain("X 博主账号格式不对");
+
+    const reset = await Actions.saveSettings.handler(ctx, { xAccounts: "" });
+    expect(reset.error).toBeNull();
+    expect(reset.xAccounts).toBe(DEFAULT_X_ACCOUNTS);
+  });
+
+  test("extracts quota resets, limited-time freebies, and relative expiry from X profile HTML and Syndication JSON", () => {
+    const xSource = { key: "x", name: "X 博主监听", kind: "x" as const, url: "https://x.com" };
+    const now = 1795000000000;
+    const html = `
+      <article>
+        <a href="/thsottiaux/status/2124322968499282388">1h</a>
+        <div class="whitespace-pre-wrap">We just reset Codex usage limits for all ChatGPT Plus and Pro users!</div>
+      </article>
+      <article>
+        <a href="/thsottiaux/status/2124277855131664869">3h</a>
+        <div class="whitespace-pre-wrap">Going to grab some coffee</div>
+      </article>
+    `;
+    const tiboDeals = parseXProfile(html, { handle: "thsottiaux", label: "Tibo · Codex 负责人" }, xSource, now);
+    expect(tiboDeals.length).toBe(1);
+    expect(tiboDeals[0]!.title).toContain("【Tibo · Codex 负责人｜额度重置】");
+    expect(tiboDeals[0]!.category).toBe("X 博主");
+    expect(tiboDeals[0]!.publishedAt).toBe(snowflakeToMs("2124322968499282388"));
+
+    const syndication = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+      props: {
+        pageProps: {
+          timeline: {
+            entries: [
+              {
+                content: {
+                  tweet: {
+                    id_str: "2123106127030210786",
+                    created_at: "Wed Nov 18 17:28:40 +0000 2026",
+                    full_text: "Hy4 flash is exclusively free on OpenCode for the next 10 days",
+                    user: { screen_name: "opencode" },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    })}</script>`;
+    const opencodeDeals = parseXProfile(syndication, { handle: "opencode", label: "OpenCode 官方" }, xSource, now);
+    expect(opencodeDeals.length).toBe(1);
+    expect(opencodeDeals[0]!.title).toContain("【OpenCode 官方｜限免福利】");
+    expect(opencodeDeals[0]!.expiresAt).toBe(Date.parse("Wed Nov 18 17:28:40 +0000 2026") + 10 * 24 * 3600 * 1000);
+    expect(classify("x", opencodeDeals[0]!.title, opencodeDeals[0]!.summary)).toBe("X 博主");
+    expect(classifyXSignal("i like moments where everything is getting reset and disrupted")).toBeNull();
+    expect(extractExpiry("限时 3 天免费领取", now)).toBe(now + 3 * 24 * 3600 * 1000);
   });
 });

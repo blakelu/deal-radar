@@ -20,6 +20,7 @@ const CATEGORIES = [
   "会员订阅",
   "游戏",
   "AI 相关",
+  "X 博主",
   "VPS/云服务",
   "代理/机场",
   "软件工具",
@@ -63,6 +64,20 @@ function SourceLogo({
   const [failed, setFailed] = useState(false);
   const icon = SOURCE_ICONS[source];
   const px = `${size}px`;
+  if (source === "X 博主监听" || source.startsWith("X ")) {
+    const svgPx = Math.max(9, Math.round(size * 0.66));
+    return (
+      <span
+        aria-hidden="true"
+        className={`inline-flex shrink-0 items-center justify-center rounded-[4px] bg-[#09090b] text-white ring-1 ring-inset ring-black/10 dark:bg-[#fafafa] dark:text-[#09090b] ${className}`}
+        style={{ width: px, height: px }}
+      >
+        <svg viewBox="0 0 24 24" fill="currentColor" style={{ width: svgPx, height: svgPx }}>
+          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+        </svg>
+      </span>
+    );
+  }
   if (!icon || failed) {
     return (
       <span
@@ -416,10 +431,12 @@ function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }
   // 决策模型接口 / 模型名的草稿；null = 未编辑，显示已保存的值
   const [endpointDraft, setEndpointDraft] = useState<string | null>(null);
   const [modelDraft, setModelDraft] = useState<string | null>(null);
+  const [xAccountsDraft, setXAccountsDraft] = useState<string | null>(null);
 
   const save = useMutation({
-    mutationFn: (args: Partial<Record<KeyField | "quietHours" | "decisionEndpoint" | "decisionModel", string>>) =>
-      api.saveSettings(args),
+    mutationFn: (
+      args: Partial<Record<KeyField | "quietHours" | "decisionEndpoint" | "decisionModel" | "xAccounts", string>>,
+    ) => api.saveSettings(args),
     onSuccess: (data: Settings, args) => {
       queryClient.setQueryData(["settings"], data);
       if (data.error) {
@@ -435,7 +452,8 @@ function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }
       if ("quietHours" in args) setQuiet(null);
       if ("decisionEndpoint" in args) setEndpointDraft(null);
       if ("decisionModel" in args) setModelDraft(null);
-      onToast({ ok: true, text: Object.values(args).every((v) => v === "") ? "已清除" : "已保存，立即生效" });
+      if ("xAccounts" in args) setXAccountsDraft(null);
+      onToast({ ok: true, text: Object.values(args).every((v) => v === "") ? "已恢复默认" : "已保存，立即生效" });
     },
     onError: (e) => onToast({ ok: false, text: e instanceof Error ? e.message : "保存失败" }),
   });
@@ -600,6 +618,50 @@ function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }
             </button>
             <span className="text-xs text-[var(--dim)]">用一条样例真实调用一次决策模型和兜底模型</span>
           </div>
+          <form
+            className="rounded-md border border-dashed border-[var(--border)] p-2.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              save.mutate({ xAccounts: xAccountsDraft ?? s.xAccounts });
+            }}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-x-2">
+              <label htmlFor="set-x-accounts" className="text-xs font-medium text-[var(--text)]">
+                X（Twitter）AI 博主 / 羊毛博主主页监听名单
+              </label>
+              {s.xAccountsFromEnv && <span className="text-xs text-[var(--dim)]">来自 .env，重启后以 .env 为准</span>}
+            </div>
+            <p className="mt-0.5 text-xs text-[var(--dim)]">
+              支持填 <code className="rounded bg-[var(--accent-soft)] px-1">用户名:备注</code>、
+              <code className="rounded bg-[var(--accent-soft)] px-1">@用户名</code> 或完整主页链接，逗号分隔；默认监听
+              Tibo（Codex 负责人）、Dax / OpenCode（限免福利）、OpenRouter、Google AI Studio 等：
+            </p>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              <input
+                id="set-x-accounts"
+                value={xAccountsDraft ?? s.xAccounts}
+                onChange={(e) => setXAccountsDraft(e.target.value)}
+                placeholder="thsottiaux:Tibo · Codex 负责人, thdxr:Dax · OpenCode 创始人, opencode:OpenCode 官方"
+                spellCheck={false}
+                className={inputCls}
+              />
+              <button
+                type="submit"
+                disabled={save.isPending || (xAccountsDraft ?? s.xAccounts) === s.xAccounts}
+                className={`${btnCls} bg-[var(--accent)] text-[var(--accent-foreground)] hover:opacity-90`}
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                disabled={save.isPending}
+                onClick={() => save.mutate({ xAccounts: "" })}
+                className={`${btnCls} border border-[var(--border)] text-[var(--dim)] hover:text-[var(--text)]`}
+              >
+                恢复默认
+              </button>
+            </div>
+          </form>
           <form
             className="flex flex-wrap items-center gap-1.5"
             onSubmit={(e) => {
@@ -921,22 +983,39 @@ export function App() {
     return { baseList, categoryCounts };
   }, [allDeals, q, sourceFilter, onlyNew, hideNonDeal]);
 
-  const filtered = useMemo(() => {
-    const list = baseList.filter((d) =>
-      category === "我的收藏"
-        ? d.favorite
-        : category === "全部"
-          ? !(hideNonDeal && NON_DEAL.has(d.category))
-          : d.category === category,
+  const [xHandleFilter, setXHandleFilter] = useState<string | null>(null);
+  const inXView = category === "X 博主" || sourceFilter === "X 博主监听";
+
+  const matchesXHandle = (d: Deal, handle: string): boolean => {
+    const h = handle.toLowerCase();
+    return (
+      d.link.toLowerCase().includes(`/${h}/status/`) ||
+      d.summary.toLowerCase().startsWith(`@${h}：`) ||
+      d.summary.toLowerCase().includes(`@${h}`)
     );
+  };
+
+  const filtered = useMemo(() => {
+    const list = baseList.filter((d) => {
+      const catOk =
+        category === "我的收藏"
+          ? d.favorite
+          : category === "全部"
+            ? !(hideNonDeal && NON_DEAL.has(d.category))
+            : d.category === category;
+      if (!catOk) return false;
+      if (inXView && xHandleFilter) return matchesXHandle(d, xHandleFilter);
+      return true;
+    });
     // 已领的沉底，其余保持服务端的新鲜度排序。
     const byPublished = [...list].sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0));
     return [...byPublished.filter((d) => !d.claimed), ...byPublished.filter((d) => d.claimed)];
-  }, [baseList, category, hideNonDeal]);
+  }, [baseList, category, hideNonDeal, inXView, xHandleFilter]);
 
-  const filtersActive = q !== "" || sourceFilter != null || category !== "全部" || onlyNew;
+  const filtersActive = q !== "" || sourceFilter != null || category !== "全部" || onlyNew || (inXView && xHandleFilter != null);
   const clearFilters = () => {
     setSearch("");
+    setXHandleFilter(null);
     setFilters({ ...DEFAULT_FILTERS, view });
   };
 
@@ -1192,9 +1271,17 @@ export function App() {
           <div className="-mx-4 mt-2.5 flex items-center gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:px-0">
             {CATEGORIES.map((c) => {
               const n = categoryCounts.get(c) ?? 0;
-              if (n === 0 && c !== category && c !== "全部" && c !== "我的收藏") return null;
+              if (n === 0 && c !== category && c !== "全部" && c !== "X 博主" && c !== "我的收藏") return null;
               return (
-                <Chip key={c} label={`类别：${c}`} active={category === c} onClick={() => patchFilters({ category: c })}>
+                <Chip
+                  key={c}
+                  label={`类别：${c}`}
+                  active={category === c}
+                  onClick={() => {
+                    if (c !== "X 博主") setXHandleFilter(null);
+                    patchFilters({ category: c });
+                  }}
+                >
                   {c}
                   <span className={`tabular-nums ${n === 0 ? "opacity-40" : "opacity-60"}`}>{n}</span>
                 </Chip>
@@ -1219,6 +1306,15 @@ export function App() {
                 来源：{sourceFilter} ✕
               </button>
             )}
+            {inXView && xHandleFilter && (
+              <button
+                type="button"
+                onClick={() => setXHandleFilter(null)}
+                className="inline-flex items-center gap-1 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[var(--text)]"
+              >
+                博主：@{xHandleFilter} ✕
+              </button>
+            )}
             {category === "全部" && (
               <button
                 type="button"
@@ -1237,6 +1333,74 @@ export function App() {
             )}
           </div>
         </div>
+
+        {/* X 博主主页监听栏：进入「X 博主」分类或「X 博主监听」来源时展示监听账号列表与快捷筛选 */}
+        {inXView && stats?.xAccounts && stats.xAccounts.length > 0 && (
+          <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text)]">
+                <SourceLogo source="X 博主监听" size={15} />
+                <span>X 博主主页监听（额度重置 / 限时免费 / 福利动态）</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsPanel(true);
+                  scrollToTop();
+                }}
+                className="text-xs font-medium text-[var(--dim)] underline decoration-dotted underline-offset-2 hover:text-[var(--text)]"
+              >
+                管理监听博主
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={xHandleFilter == null}
+                onClick={() => setXHandleFilter(null)}
+                className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+                  xHandleFilter == null
+                    ? "border-transparent bg-[var(--accent)] text-[var(--accent-foreground)]"
+                    : "border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] hover:text-[var(--text)]"
+                }`}
+              >
+                全部博主
+              </button>
+              {stats.xAccounts.map((acc) => {
+                const active = xHandleFilter?.toLowerCase() === acc.handle.toLowerCase();
+                const count = baseList.filter((d) => d.category === "X 博主" && matchesXHandle(d, acc.handle)).length;
+                return (
+                  <div key={acc.handle} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setXHandleFilter(active ? null : acc.handle)}
+                      title={`只看 ${acc.label} (@${acc.handle})`}
+                      className={`inline-flex h-7 items-center gap-1 rounded-l-md border px-2 text-xs font-medium transition-colors ${
+                        active
+                          ? "border-transparent bg-[var(--accent)] text-[var(--accent-foreground)]"
+                          : "border-[var(--border)] bg-[var(--bg)] text-[var(--dim)] hover:text-[var(--text)]"
+                      }`}
+                    >
+                      <span>{acc.label}</span>
+                      <span className="opacity-70">@{acc.handle}</span>
+                      <span className="tabular-nums opacity-80">{count}</span>
+                    </button>
+                    <a
+                      href={`https://x.com/${acc.handle}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={`打开 @${acc.handle} 的 X 主页`}
+                      className="inline-flex h-7 items-center justify-center rounded-r-md border border-l-0 border-[var(--border)] bg-[var(--bg)] px-1.5 text-[11px] text-[var(--dim)] hover:bg-[var(--accent-soft)] hover:text-[var(--text)]"
+                    >
+                      ↗
+                    </a>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* 列表：手机单列，≥1024px 双列 */}
         <section className="mt-4" aria-label="优惠列表" aria-busy={dashboard.isPending || refreshing}>

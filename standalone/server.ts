@@ -18,7 +18,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { makeCtx } from "@hatch/space-sdk";
-import { Actions } from "../server/src/actions";
+import { Actions, formatXAccounts, parseXAccounts } from "../server/src/actions";
 import index from "../client/index.html";
 
 const root = join(import.meta.dir, "..");
@@ -77,6 +77,10 @@ if (legacyJevEnv) {
 }
 if (isReal(process.env.JINA_API_KEY)) putSetting.run("jina_key", process.env.JINA_API_KEY.trim());
 if (isReal(process.env.PUSH_QUIET_HOURS)) putSetting.run("push_quiet_hours", process.env.PUSH_QUIET_HOURS.trim());
+if (isReal(process.env.X_ACCOUNTS)) {
+  const { accounts } = parseXAccounts(process.env.X_ACCOUNTS);
+  if (accounts.length > 0) putSetting.run("x_accounts", formatXAccounts(accounts));
+}
 
 // 记下哪些配置来自 .env：页面设置里提示「重启后以 .env 为准」
 const envManaged = [
@@ -85,6 +89,7 @@ const envManaged = [
   ["DECISION_API_KEY", "decision_key"],
   ["JINA_API_KEY", "jina_key"],
   ["PUSH_QUIET_HOURS", "push_quiet_hours"],
+  ["X_ACCOUNTS", "x_accounts"],
 ]
   .filter(([env]) => isReal(process.env[env!]))
   .map(([, key]) => key);
