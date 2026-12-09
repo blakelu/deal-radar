@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { readFileSync, readdirSync } from "node:fs";
 import { Actions, runClawBotCommand } from "../server/src/actions";
@@ -77,4 +77,36 @@ test("ClawBot 失败不会回退息知的发送记录；重试成功后两个渠
   expect(readTimestamps()).toEqual({ pushed_at: expect.any(Number), clawbot_pushed_at: expect.any(Number) });
   await Actions.refreshDeals.handler(ctx, {});
   expect([xizhiAttempts, clawBotAttempts]).toEqual([1, 2]);
+});
+
+test("桥接插件只静默认领配置的微信用户发来的非斜杠消息", async () => {
+  mock.module("openclaw/plugin-sdk/plugin-entry", () => ({
+    definePluginEntry: (entry: unknown) => entry,
+    buildJsonPluginConfigSchema: (schema: unknown) => schema,
+  }));
+  mock.module("openclaw/plugin-sdk/webhook-request-guards", () => ({ readJsonBodyWithLimit: mock() }));
+
+  const { default: plugin } = await import("../openclaw/deal-radar/index");
+  const on = mock();
+  const recipient = "owner@im.wechat";
+  plugin.register({
+    registrationMode: "full",
+    pluginConfig: { baseUrl: "https://example.com", bridgeToken: token, recipient, accountId: "test-bot" },
+    on,
+    registerCommand: mock(),
+    registerHttpRoute: mock(),
+  } as unknown as Parameters<typeof plugin.register>[0]);
+
+  const claim = on.mock.calls.find(([name]) => name === "before_dispatch")?.[1];
+  expect(typeof claim).toBe("function");
+  const ctx = { channelId: "openclaw-weixin", accountId: "test-bot", conversationId: recipient };
+  const message = { content: "今天有什么优惠？", isGroup: false };
+  expect(claim(message, ctx)).toEqual({ handled: true });
+  expect(claim({ ...message, senderId: recipient }, { ...ctx, conversationId: undefined })).toEqual({ handled: true });
+  expect(claim({ ...message, content: "  /deals 最新" }, ctx)).toBeUndefined();
+  expect(claim({ ...message, content: "", body: " /help" }, ctx)).toBeUndefined();
+  expect(claim({ ...message, senderId: "other@im.wechat" }, ctx)).toBeUndefined();
+  expect(claim({ ...message, isGroup: true }, ctx)).toBeUndefined();
+  expect(claim(message, { ...ctx, accountId: "other-bot" })).toBeUndefined();
+  expect(claim(message, { ...ctx, channelId: "telegram" })).toBeUndefined();
 });
