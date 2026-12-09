@@ -1,0 +1,11 @@
+{
+  "name": "deal-radar-openclaw",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "peerDependencies": { "openclaw": ">=2026.8.1" },
+  "openclaw": {
+    "extensions": ["./index.ts"],
+    "compat": { "minGatewayVersion": ">=2026.8.1" }
+  }
+}

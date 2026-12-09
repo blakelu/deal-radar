@@ -1,0 +1,18 @@
+{
+  "id": "deal-radar",
+  "name": "Deal Radar",
+  "description": "在腾讯官方微信渠道使用 Deal Radar 指令并接收优惠推送。",
+  "activation": { "onStartup": true },
+  "commandAliases": [{ "name": "deals", "kind": "runtime-slash" }],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "baseUrl": { "type": "string", "description": "OpenClaw 可访问的 Deal Radar 服务根地址" },
+      "bridgeToken": { "type": "string", "description": "与 Deal Radar 相同的桥接密钥" },
+      "recipient": { "type": "string", "description": "允许使用指令及接收推送的微信用户 ID" },
+      "accountId": { "type": "string", "description": "微信机器人账号 ID；多账号时请明确指定" }
+    }
+  },
+  "uiHints": { "bridgeToken": { "sensitive": true } }
+}

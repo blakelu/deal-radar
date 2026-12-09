@@ -464,6 +464,12 @@ function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }
     onError: () => onToast({ ok: false, text: "测试失败，请稍后再试" }),
   });
 
+  const testClawBot = useMutation({
+    mutationFn: () => api.sendTestClawBotPush({}),
+    onSuccess: (r) => onToast({ ok: r.ok, text: r.ok ? "ClawBot 测试消息已发送，请查看微信" : r.message }),
+    onError: () => onToast({ ok: false, text: "ClawBot 测试失败，请稍后再试" }),
+  });
+
   const s = settings.data;
   const inputCls =
     "h-9 min-w-0 flex-1 rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 font-mono text-xs text-[var(--text)] placeholder:font-sans placeholder:text-[var(--dim)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]";
@@ -480,6 +486,24 @@ function SettingsPanel({ onToast }: { onToast: (t: { ok: boolean; text: string }
         <p className="mt-3 text-xs text-[var(--dim)]">{settings.isError ? "读取设置失败" : "加载中…"}</p>
       ) : (
         <div className="mt-3 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--border)] p-2.5">
+            <div>
+              <p className="text-xs font-medium text-[var(--text)]">微信 ClawBot</p>
+              <p className="mt-0.5 text-xs text-[var(--dim)]">
+                {s.clawBotPushConfigured ? "已配置推送 · 在微信发送 /deals 查看指令" : "未配置推送 · 通过 OpenClaw 插件和服务端环境变量接入"}
+              </p>
+            </div>
+            {s.clawBotPushConfigured && (
+              <button
+                type="button"
+                disabled={testClawBot.isPending}
+                onClick={() => testClawBot.mutate()}
+                className={`${btnCls} border border-[var(--border)] text-[var(--text)] hover:bg-[var(--accent-soft)]`}
+              >
+                {testClawBot.isPending ? "发送中…" : "测试 ClawBot 推送"}
+              </button>
+            )}
+          </div>
           {KEY_FIELDS.map((f) => {
             const st = s[f.stat];
             const draft = drafts[f.field] ?? "";
@@ -1058,7 +1082,7 @@ export function App() {
                 type="button"
                 disabled={testPush.isPending}
                 onClick={() => testPush.mutate()}
-                title="发送一条微信测试推送"
+                title="发送一条息知微信测试推送；ClawBot 在设置中测试"
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium text-[var(--dim)] transition-colors hover:bg-[var(--accent-soft)] hover:text-[var(--text)] disabled:pointer-events-none disabled:opacity-50"
               >
                 {testPush.isPending && <Spinner />}

@@ -6,7 +6,7 @@
 - 🤖 AI 价值评分（0~100）+ AI 分类（13 类，含「X 博主」），「AI 排行榜」一眼看出最值的羊毛
 - 🔎 搜索、按来源 / 类别筛选，讨论帖和交易帖默认隐藏
 - ✅ 标记已领、收藏，刷新不会覆盖
-- 📮 微信推送：只推高价值的，不重复，夜间静默，可按网站选择推哪些
+- 📮 微信推送：息知和官方 ClawBot 均可选，只推高价值的，夜间静默，可按网站选择；ClawBot 还可在微信中查询和刷新优惠
 - 🪶 单进程 + SQLite，一条命令跑起来；AI 和推送都可选、都用免费服务
 
 ---
@@ -73,7 +73,7 @@ docker compose up -d --build
    - bun-plugin-tailwind 这个 devDependency 如果和平台构建冲突，可以删掉，平台 SDK 自带 Tailwind 构建。
 3. 检查 bunfig.toml：如果末尾的 [serve.static] plugins 配置和平台冲突，删掉这一段，其余保持不变。
 4. space.json 保持原样。它已经声明了 runtime=typescript、entry=client/dist/index.html，以及每 2 小时调用 refreshDeals 的托管定时任务（managedCronJobs）。如果当前平台要求的 platformVersion 不同，按平台要求更新。
-5. 数据库：按文件名顺序应用 drizzle/ 下的全部迁移（0001 到 0007，drizzle/meta/_journal.json 里有登记）。不要跳过，也不要修改已有迁移。
+5. 数据库：按文件名顺序应用 drizzle/ 下的全部迁移（drizzle/meta/_journal.json 里有登记）。不要跳过，也不要修改已有迁移。
 6. 运行 bun install、bun run typecheck、bun run build，确认全部通过。如果类型检查报错，先确认是不是 SDK 版本的类型差异，修复时不要改动业务逻辑（抓取、分类、AI 评分、推送规则）。
 7. 部署 Space，打开页面。数据库为空时页面会自动抓取一轮，确认 6 个来源能显示状态、列表有数据。
 
@@ -108,6 +108,8 @@ docker compose up -d --build
 | 变量 | 作用 | 默认值 |
 | --- | --- | --- |
 | `XIZHI_KEY` | 息知微信推送 Key（开启推送） | 空 |
+| `CLAWBOT_BRIDGE_TOKEN` | 独立部署与 OpenClaw 共用的桥接密钥；同一串至少 32 位字母、数字、`_` 或 `-` | 空 |
+| `CLAWBOT_PUSH_URL` | OpenClaw 的 `/plugins/deal-radar/push` 完整地址（开启 ClawBot 自动推送） | 空 |
 | `OPENROUTER_API_KEY` | OpenRouter Key（开启 AI 评分 / 分类 / 排行榜） | 空 |
 | `OPENROUTER_MODEL` | AI 模型（任意 OpenRouter 对话模型） | `baidu/ernie-5.5-flash-preview:free` |
 | `PORT` | 端口 | `3000` |
@@ -127,6 +129,38 @@ docker compose up -d --build
 1. 微信关注公众号「息知」，点底部「消息推送」，自动回复里就有你的专属 Key；也可以在 <https://xz.qqoq.net/> 扫码登录后，在「我的」页面查看。
 2. 在页面右上角「设置」里粘贴保存（可以直接粘整个推送地址，会自动提取 Key）；或者填到 `.env` 的 `XIZHI_KEY=`（只填 `XZ` 开头的 Key 本身）后重启。
 3. 点页面右上角「测试推送」，微信收到就说明接通了。
+
+### 接入微信 ClawBot（官方 OpenClaw 微信渠道）
+
+适用于 **Bun 或 Docker 独立部署**。Deal Radar 不接触微信登录凭证；扫码、收发消息均由腾讯的 `@tencent-weixin/openclaw-weixin` 负责。另一个仓库内置的 `deal-radar` 插件负责把微信指令/推送接到 Deal Radar，不需要为这些指令配置大模型。
+
+1. 在运行 OpenClaw Gateway 的机器上，准备 [OpenClaw](https://docs.openclaw.ai/install) `2026.8.1` 或更新版本。从本仓库根目录执行（已安装并登录官方微信插件可跳过相应步骤）：
+
+   ```bash
+   openclaw plugins install @tencent-weixin/openclaw-weixin
+   openclaw config set plugins.entries.openclaw-weixin.enabled true
+   openclaw channels login --channel openclaw-weixin
+   openclaw plugins install --link ./openclaw/deal-radar
+   ```
+
+2. 运行 `openssl rand -hex 32` 生成桥接密钥。在 Deal Radar 的 `.env` 填入 `CLAWBOT_BRIDGE_TOKEN`，再填 `CLAWBOT_PUSH_URL`（同机且都直接运行时为 `http://127.0.0.1:18789/plugins/deal-radar/push`），重启 Deal Radar。只需要指令对话时，可以不填推送地址。
+3. 在 OpenClaw 配置的 `plugins.entries` 中增加以下条目，使用同一个桥接密钥。`baseUrl` 是 **从 Gateway 到 Deal Radar** 的地址；`CLAWBOT_PUSH_URL` 则是反向地址。Docker 分开部署时，容器内的 `127.0.0.1` 不指向宿主机或另一个容器，请填写实际可达的地址（例如同 Docker 网络中的服务名）。如设置了 `plugins.allow`，请保留原有条目并加入 `openclaw-weixin`、`deal-radar`。
+
+   ```json
+   "deal-radar": {
+     "enabled": true,
+     "config": {
+       "baseUrl": "http://127.0.0.1:3000",
+       "bridgeToken": "${CLAWBOT_BRIDGE_TOKEN}",
+       "recipient": "你的微信用户ID@im.wechat"
+     }
+   }
+   ```
+
+   `${CLAWBOT_BRIDGE_TOKEN}` 由 Gateway 进程的环境变量解析，也可以在其本地配置填入同一个密钥。扫码后，官方插件在 `~/.openclaw/openclaw-weixin/accounts/<账号ID>.json`（默认状态目录）保存账号；只读取该文件的 `userId` 作为 `recipient`，不要分享文件内容。若绑定了多个机器人，在 `config` 里明确填写 `accountId`（对应文件名，不含 `.json`）。桥接请求应走私有网络；需跨公网时请使用 HTTPS。
+4. `openclaw gateway restart` 后，在刚绑定的微信助手会话发送 `/deals`，确认收到帮助列表。这也会让微信渠道取得当前会话上下文。回到 Deal Radar 网页「设置 → 测试 ClawBot 推送」，确认同一个会话收到消息。顶部「测试推送」仍是息知测试。
+
+可用指令：`/deals 最新`、`/deals 排行`、`/deals 搜索 OpenRouter`、`/deals 收藏`、`/deals 状态`、`/deals 刷新`。只有配置的微信用户能执行。刷新可触发正常推送；测试推送不受静默时段限制。息知和 ClawBot 可以同时启用，各自去重、各自在失败后重试；同时启用时，两个会话都可能收到同一条优惠。
 
 ### 获取 AI Key（OpenRouter，免费模型）
 

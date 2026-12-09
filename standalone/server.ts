@@ -15,10 +15,12 @@
 //   DECISION_API_KEY    决策接口 Key；接口是 OpenRouter 时可不填，复用 OPENROUTER_API_KEY
 //   JINA_API_KEY        Jina Reader Key（可选），LINUX DO 被限流（HTTP 429）时配置
 import { Database } from "bun:sqlite";
+import { timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { makeCtx } from "@hatch/space-sdk";
-import { Actions, formatXAccounts, parseXAccounts } from "../server/src/actions";
+import { Actions, formatXAccounts, parseXAccounts, runClawBotCommand } from "../server/src/actions";
+import { CLAWBOT_TOKEN_SETTING, CLAWBOT_URL_SETTING } from "../server/src/clawbot";
 import index from "../client/index.html";
 
 const root = join(import.meta.dir, "..");
@@ -51,6 +53,19 @@ const putSetting = sqlite.prepare(
 );
 const isReal = (v: string | undefined): v is string => !!v && !/^YOUR_/i.test(v.trim());
 const configured: string[] = [];
+const clawBotToken = process.env.CLAWBOT_BRIDGE_TOKEN?.trim() ?? "";
+const clawBotCommandEnabled = /^[A-Za-z0-9_-]{32,}$/.test(clawBotToken);
+const clawBotPushUrl = URL.parse(process.env.CLAWBOT_PUSH_URL?.trim() ?? "");
+const clawBotPushEnabled = clawBotCommandEnabled && clawBotPushUrl != null
+  && ["http:", "https:"].includes(clawBotPushUrl.protocol) && !clawBotPushUrl.username
+  && !clawBotPushUrl.password && !clawBotPushUrl.hash;
+putSetting.run(CLAWBOT_URL_SETTING, clawBotPushEnabled ? clawBotPushUrl.href : "");
+putSetting.run(CLAWBOT_TOKEN_SETTING, clawBotPushEnabled ? clawBotToken : "");
+if (clawBotPushEnabled) configured.push("微信 ClawBot 指令与推送");
+else if (clawBotCommandEnabled) configured.push("微信 ClawBot 指令");
+if ((clawBotToken && !clawBotCommandEnabled) || (process.env.CLAWBOT_PUSH_URL?.trim() && !clawBotPushEnabled)) {
+  console.warn("[clawbot] 配置无效，请检查 CLAWBOT_BRIDGE_TOKEN 和 CLAWBOT_PUSH_URL");
+}
 if (isReal(process.env.XIZHI_KEY)) {
   putSetting.run("xizhi_key", process.env.XIZHI_KEY.trim());
   configured.push("微信推送");
@@ -116,6 +131,27 @@ const server = Bun.serve({
   routes: {
     "/": index,
     "/healthz": new Response("ok"),
+    "/clawbot/command": {
+      async POST(req) {
+        if (!clawBotCommandEnabled) return Response.json({ error: "not configured" }, { status: 404 });
+        const received = Buffer.from(req.headers.get("authorization") ?? "");
+        const expected = Buffer.from(`Bearer ${clawBotToken}`);
+        if (received.length !== expected.length || !timingSafeEqual(received, expected)) {
+          return Response.json({ error: "unauthorized" }, { status: 401 });
+        }
+
+        const body = await req.json().catch(() => null) as { args?: unknown } | null;
+        if (typeof body?.args !== "string" || body.args.length > 500) {
+          return Response.json({ error: "invalid command" }, { status: 400 });
+        }
+        try {
+          return Response.json({ text: await runClawBotCommand(ctx, body.args) });
+        } catch (err) {
+          console.error("[clawbot] command failed:", err);
+          return Response.json({ error: "command failed" }, { status: 500 });
+        }
+      },
+    },
     "/actions": {
       async POST(req) {
         try {

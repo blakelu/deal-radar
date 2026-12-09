@@ -21,6 +21,7 @@ import {
   scorePendingDeals,
   testAiConnection,
 } from "./ai";
+import { CLAWBOT_TOKEN_SETTING, CLAWBOT_URL_SETTING, readClawBotPushConfig, sendClawBotPush } from "./clawbot";
 
 type Category = "免费白嫖" | "限免" | "低价优惠" | "会员订阅" | "游戏" | "AI 相关" | "X 博主" | "VPS/云服务" | "代理/机场" | "软件工具" | "交易/求购" | "讨论/资讯" | "其他";
 
@@ -362,6 +363,15 @@ function buildPushTitle(picked: PushCandidate[]): string {
   return picked.length > 1 ? `🔥${score}${head} 等 ${picked.length} 条` : `🔥${score}${head}`;
 }
 
+function formatClawBotDeals(deals: Pick<PushCandidate, "title" | "source" | "category" | "link" | "aiScore">[]): string {
+  return deals.map((deal, index) => {
+    const score = deal.aiScore == null ? "" : ` · AI ${aiDisplayScore(deal.aiScore)} 分`;
+    const title = truncate(deal.title.replace(/\s+/g, " ").trim(), 88);
+    const link = /^https?:\/\/[^\s]+$/i.test(deal.link) && deal.link.length <= 340 ? `\n${deal.link}` : "";
+    return `${index + 1}. ${title}\n${deal.source} · ${deal.category}${score}${link}`;
+  }).join("\n\n");
+}
+
 // ---------- 推送节奏 ----------
 // 候选 = 近 24 小时首次出现、还没推过、没标记已领的条目（不只本轮新增），
 // 这样推送失败或静默时段积压的条目会在下一轮自动补推，且同一条永不重复推。
@@ -392,7 +402,10 @@ async function getPushSourcesOff(ctx: Ctx): Promise<Set<string>> {
   return new Set((rows[0]?.value ?? "").split(",").map((x) => x.trim()).filter(Boolean));
 }
 
-async function loadPushCandidates(ctx: Ctx, now: number): Promise<PushCandidate[]> {
+type PushChannel = "xizhi" | "clawbot";
+const pushTimestamp = { xizhi: schema.deals.pushedAt, clawbot: schema.deals.clawBotPushedAt };
+
+async function loadPushCandidates(ctx: Ctx, now: number, channel: PushChannel): Promise<PushCandidate[]> {
   const db = ctx.db<typeof schema>();
   const off = await getPushSourcesOff(ctx);
   const rows = await db
@@ -400,7 +413,7 @@ async function loadPushCandidates(ctx: Ctx, now: number): Promise<PushCandidate[
     .from(schema.deals)
     .where(
       and(
-        isNull(schema.deals.pushedAt),
+        isNull(pushTimestamp[channel]),
         eq(schema.deals.claimed, 0),
         gte(schema.deals.firstSeenAt, now - PUSH_WINDOW_MS),
       ),
@@ -544,6 +557,53 @@ async function sendXizhiPush(ctx: Ctx, title: string, content: string): Promise<
     console.error(`[xizhi] ${message}`);
     await recordPushResult(ctx, false, message);
     return { ok: false, message };
+  }
+}
+
+// 刷新抓取和 AI 评分之间仍可能有另一轮刷新开始。每个渠道分别串行化「读取、发送、标记」。
+const activePushChannels = new Set<PushChannel>();
+
+async function pushRefreshDeals(ctx: Ctx, newCount: number, channel: PushChannel): Promise<void> {
+  if (activePushChannels.has(channel)) return;
+  activePushChannels.add(channel);
+  try {
+    const clawBot = channel === "clawbot" ? await readClawBotPushConfig(ctx) : null;
+    if (channel === "clawbot" && !clawBot) return;
+    const now = Date.now();
+    const candidates = await loadPushCandidates(ctx, now, channel);
+    const { picked, eligibleCount } = selectPushDeals(candidates);
+    const quiet = await inQuietHours(ctx, now);
+    console.log(`[${channel}] push filter: new=${newCount} pending=${candidates.length} eligible=${eligibleCount} picked=${picked.length}${quiet ? " (quiet hours, deferred)" : ""}`);
+
+    if (channel === "xizhi") {
+      try {
+        await setAppSetting(ctx, "xizhi_last_round_new", String(newCount));
+        await setAppSetting(ctx, "xizhi_last_round_eligible", String(eligibleCount));
+        await setAppSetting(ctx, "xizhi_last_round_pushed", picked.length > 0 ? "1" : "0");
+      } catch {
+        // 记录失败不影响推送。
+      }
+    }
+    if (picked.length === 0 || quiet) return;
+
+    const title = buildPushTitle(picked);
+    const result = clawBot
+      ? await sendClawBotPush(clawBot, `${title}\n\n${formatClawBotDeals(picked)}`)
+      : await sendXizhiPush(ctx, title, buildPushContent(picked, newCount));
+    if (!result.ok) {
+      console.error(`[${channel}] refresh push not sent (will retry next round): ${result.message}`);
+      return;
+    }
+
+    const ids = picked.map((p) => p.id).filter((id): id is number => id != null);
+    const timestamps = channel === "clawbot" ? { clawBotPushedAt: now } : { pushedAt: now };
+    await ctx.db<typeof schema>().update(schema.deals).set(timestamps).where(inArray(schema.deals.id, ids));
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    console.error(`[${channel}] refresh push exception (ignored): ${message}`);
+    if (channel === "xizhi") await recordPushResult(ctx, false, message);
+  } finally {
+    activePushChannels.delete(channel);
   }
 }
 
@@ -1201,6 +1261,7 @@ const setDealStateResponse = z.object({ ok: z.literal(true) });
 const keyStatus = z.object({ set: z.boolean(), tail: z.string(), fromEnv: z.boolean() });
 const settingsResponse = z.object({
   xizhi: keyStatus,
+  clawBotPushConfigured: z.boolean(),
   openrouter: keyStatus,
   decision: keyStatus,
   jina: keyStatus,
@@ -1223,6 +1284,7 @@ async function readSettings(ctx: Ctx): Promise<z.infer<typeof settingsResponse>>
   };
   return {
     xizhi: st(XIZHI_KEY_SETTING),
+    clawBotPushConfigured: st(CLAWBOT_URL_SETTING).set && st(CLAWBOT_TOKEN_SETTING).set,
     openrouter: st("openrouter_key"),
     decision: st("decision_key"),
     jina: st("jina_key"),
@@ -1496,9 +1558,6 @@ export const Actions = {
         })
         .where(eq(schema.fetchRuns.id, runRow.id));
 
-      // 息知微信推送：本轮新增先过价值过滤，只推达标的（Markdown 格式，
-      // 标题即链接可点击；HTML 露标签、纯文本裸链接不可点，均已弃用）。
-      // 0 条达标就不推；推送失败只记日志/设置表，不影响刷新结果。
       // AI 价值评分：先给待评分条目打分（本轮新增优先也在其中），再把分数带进推送筛选。
       try {
         await scorePendingDeals(ctx);
@@ -1513,46 +1572,7 @@ export const Actions = {
         console.error(`[ai] scoring failed: ${e instanceof Error ? e.message : String(e)}`);
       }
 
-      try {
-        const pushNow = Date.now();
-        const candidates = await loadPushCandidates(ctx, pushNow);
-        const { picked, eligibleCount } = selectPushDeals(candidates);
-        const quiet = await inQuietHours(ctx, pushNow);
-        console.log(
-          `[xizhi] push filter: new=${newCount} pending=${candidates.length} eligible=${eligibleCount} picked=${picked.length}${quiet ? " (quiet hours, deferred)" : ""}`,
-        );
-        try {
-          await setAppSetting(ctx, "xizhi_last_round_new", String(newCount));
-          await setAppSetting(ctx, "xizhi_last_round_eligible", String(eligibleCount));
-          await setAppSetting(ctx, "xizhi_last_round_pushed", picked.length > 0 ? "1" : "0");
-        } catch {
-          // 记录失败不影响主流程
-        }
-        if (picked.length > 0 && quiet) {
-          console.log("[xizhi] refresh push deferred: quiet hours");
-        } else if (picked.length > 0) {
-          const result = await sendXizhiPush(ctx, buildPushTitle(picked), buildPushContent(picked, newCount));
-          if (result.ok) {
-            const ids = picked.map((p) => p.id).filter((x): x is number => x != null);
-            if (ids.length > 0) {
-              await db.update(schema.deals).set({ pushedAt: pushNow }).where(inArray(schema.deals.id, ids));
-            }
-          } else {
-            console.error(`[xizhi] refresh push not sent (will retry next round): ${result.message}`);
-          }
-        } else {
-          console.log("[xizhi] refresh push skipped: no deal passed the value filter");
-        }
-      } catch (e) {
-        console.error(
-          `[xizhi] refresh push exception (ignored): ${e instanceof Error ? e.message : String(e)}`,
-        );
-        try {
-          await recordPushResult(ctx, false, e instanceof Error ? e.message : String(e));
-        } catch {
-          // ignore
-        }
-      }
+      await Promise.all([pushRefreshDeals(ctx, newCount, "xizhi"), pushRefreshDeals(ctx, newCount, "clawbot")]);
 
       ctx.invalidateQueries();
       return buildDashboard(ctx);
@@ -1714,6 +1734,17 @@ export const Actions = {
     },
   }),
 
+  sendTestClawBotPush: defineAction({
+    description: "向已配置的微信 ClawBot 接收人发送一条固定测试消息。",
+    request: z.object({}),
+    response: testPushResponse,
+    async handler(ctx): Promise<z.infer<typeof testPushResponse>> {
+      const config = await readClawBotPushConfig(ctx);
+      if (!config) return { ok: false, message: "未配置微信 ClawBot 推送" };
+      return sendClawBotPush(config, "每日优惠情报 · ClawBot 测试推送\n\n在微信会话发送 /deals 查看可用指令。");
+    },
+  }),
+
   sendTestPush: defineAction({
     description: "发送一条息知微信测试推送，验证推送链路是否接通；不返回任何密钥信息。",
     request: z.object({}),
@@ -1766,3 +1797,58 @@ export const Actions = {
     },
   }),
 } satisfies ActionsModule;
+
+const CLAWBOT_HELP = [
+  "每日优惠情报 · 微信指令",
+  "/deals 最新 — 未领、未过期的最新优惠",
+  "/deals 排行 — 按 AI 价值分查看优惠",
+  "/deals 搜索 关键词 — 搜标题、简介或来源",
+  "/deals 收藏 — 查看已收藏的优惠",
+  "/deals 状态 — 查看最近一次抓取结果",
+  "/deals 刷新 — 立即抓取，可触发正常推送",
+].join("\n");
+
+// 由独立服务的鉴权路由调用，不注册到公开的动作代理。
+export async function runClawBotCommand(ctx: Ctx, args: string): Promise<string> {
+  const [rawCommand, ...words] = args.trim().split(/\s+/);
+  const command = rawCommand?.toLowerCase() ?? "";
+  const query = words.join(" ").toLowerCase();
+  if (!command || command === "help" || command === "帮助") return CLAWBOT_HELP;
+  if (command === "search" || command === "搜索") {
+    if (!query) return "请指定关键词，例如：/deals 搜索 OpenRouter";
+  } else if (!["最新", "latest", "排行", "top", "收藏", "favorites", "状态", "status", "刷新", "refresh"].includes(command)) {
+    return `未识别该指令。\n\n${CLAWBOT_HELP}`;
+  }
+
+  const refresh = command === "刷新" || command === "refresh";
+  const { stats, deals } = await (refresh ? Actions.refreshDeals : Actions.getDashboard).handler(ctx, {});
+  if (refresh || command === "状态" || command === "status") {
+    const lastRun = stats.lastRunAt == null
+      ? "尚未完成抓取"
+      : `最近完成：${new Date(stats.lastRunAt + 8 * 3600 * 1000).toISOString().slice(0, 16).replace("T", " ")}（北京时间）`;
+    return `${lastRun}\n来源正常 ${stats.okSources}/${stats.totalSources} · 在架 ${stats.onShelf} 条 · 最近新增 ${stats.newCount} 条`;
+  }
+
+  const now = Date.now();
+  const active = deals.filter((deal) => !deal.claimed && (deal.expiresAt == null || deal.expiresAt > now)
+    && !NON_DEAL_CATEGORIES.has(deal.category));
+  const byNewest = (a: Dashboard["deals"][number], b: Dashboard["deals"][number]) =>
+    (b.publishedAt ?? 0) - (a.publishedAt ?? 0) || b.id - a.id;
+  let matches: typeof deals;
+  switch (command) {
+    case "收藏": case "favorites":
+      matches = deals.filter((deal) => deal.favorite).sort(byNewest);
+      break;
+    case "排行": case "top":
+      matches = active.filter((deal) => deal.aiScore != null)
+        .sort((a, b) => b.aiScore! - a.aiScore! || byNewest(a, b));
+      break;
+    case "搜索": case "search":
+      matches = active.filter((deal) => `${deal.title} ${deal.summary} ${deal.source}`.toLowerCase().includes(query))
+        .sort(byNewest);
+      break;
+    default:
+      matches = active.sort(byNewest);
+  }
+  return matches.length ? formatClawBotDeals(matches.slice(0, 5)) : "没有符合条件的优惠。";
+}

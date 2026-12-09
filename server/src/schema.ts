@@ -29,6 +29,7 @@ export const deals = sqliteTable("deals", {
   aiCategory: text("ai_category"),
   // 成功推送到微信的时间；null = 还没推过（推送失败/静默时段会留到下一轮补推）
   pushedAt: integer("pushed_at"),
+  clawBotPushedAt: integer("clawbot_pushed_at"),
 });
 
 export const sourceStatus = sqliteTable("source_status", {
