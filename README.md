@@ -162,6 +162,8 @@ docker compose up -d --build
 
 可用指令：`/deals 最新`、`/deals 排行`、`/deals 搜索 OpenRouter`、`/deals 收藏`、`/deals 状态`、`/deals 刷新`。只有配置的微信用户能执行。刷新可触发正常推送；测试推送不受静默时段限制。息知和 ClawBot 可以同时启用，各自去重、各自在失败后重试；同时启用时，两个会话都可能收到同一条优惠。
 
+**让 Muse 回复普通消息**：桥接插件静默认领配置的 `recipient` 发来的非斜杠消息，不调用 OpenClaw 默认助手，也不返回 `No model is configured`。已配置的 Muse 入站消息监听不受影响；此插件不代为安装监听。所有 `/` 开头的消息（包括 `/deals`）仍走原指令流程。更新已链接的插件后重启 Gateway，用一条普通消息和一条 `/deals` 分别验证。
+
 ### 获取 AI Key（OpenRouter，免费模型）
 
 1. 在 <https://openrouter.ai/keys> 注册并创建 Key（`sk-or-v1-` 开头）。

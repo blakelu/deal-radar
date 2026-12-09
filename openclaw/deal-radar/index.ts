@@ -37,6 +37,16 @@ export default definePluginEntry({
     baseUrl.pathname = `${baseUrl.pathname.replace(/\/+$/, "")}/`;
     const commandUrl = new URL("clawbot/command", baseUrl);
 
+    api.on("before_dispatch", (event, ctx) => {
+      if ((ctx.channelId ?? event.channel) !== CHANNEL || (accountId && ctx.accountId !== accountId)) return;
+      // 官方微信渠道的私聊有时只提供会话 ID，即对端的微信用户 ID。
+      const sender = ctx.senderId || event.senderId || (event.isGroup === false ? ctx.conversationId : undefined);
+      if (sender !== recipient) return;
+      const text = event.content?.trim() || event.body?.trim() || "";
+      if (text.startsWith("/")) return;
+      return { handled: true };
+    });
+
     api.registerCommand({
       name: "deals",
       description: "查询、搜索、排行或刷新每日优惠情报",
